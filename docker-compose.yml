@@ -1,4 +1,3 @@
-version: '2'
 services:
   xnat-web:
     build:
@@ -16,18 +15,25 @@ services:
     ports:
       - "8081:8080"
       - "8000:8000"
-      - "22:22"
+      - "2222:22"
     volumes:
-      - ./xnat/plugins:/data/xnat/home/plugins
-      - ./xnat-data/home/logs:/data/xnat/home/logs
-      - ./xnat-data/archive:/data/xnat/archive
+      - /data/xnat/home/plugins:/data/xnat/home/plugins:ro
+      - ./xnat-data/auth:/data/xnat/home/auth
+      - /data/xnat/home/config/auth:/data/xnat/home/config/auth:ro
+      - ./xnat-data/logs:/data/xnat/home/logs
+      - ./xnat-data/work:/data/xnat/home/work
+      - ./images/bu_cnc.png:/usr/local/tomcat/webapps/ROOT/images/bu_cnc.png:ro
+      - /data/xnat/archive:/data/xnat/archive
+      - /data/xnat/prearchive:/data/xnat/prearchive
       - ./xnat-data/build:/data/xnat/build
+      #- /data/xnat:/data/xnat
       - /var/run/docker.sock:/var/run/docker.sock
     depends_on:
       - xnat-db
     environment:
       - CATALINA_OPTS=-Xms128m -Xmx2048m -Dxnat.home=/data/xnat/home -agentlib:jdwp=transport=dt_socket,server=y,suspend=n,address=8000
       - XNAT_HOME=/data/xnat/home
+      - PGPASSWORD=xnat
 
   xnat-db:
     build: ./postgres
@@ -35,35 +41,34 @@ services:
       - "5432"
     volumes:
       - ./postgres-data:/var/lib/postgresql/data
+    environment:
+      - POSTGRES_PASSWORD=xnat
+
+  xnat-db-restore:
+    image: postgres:9.4-alpine # Use the same postgres image as xnat-db
+    depends_on:
+      xnat-db:
+        condition: service_started # Ensures xnat-db container is running
+    volumes:
+      - ./postgres-backup:/backups # Mount a local directory containing your backup file
+      - ./restore_db.sh:/usr/local/bin/restore_db.sh # Mount your script into the container
+    environment:
+      - PGPASSWORD=xnat # Password for the 'postgres' superuser
+      - XNAT_DATASOURCE_NAME=xnat
+      - XNAT_DATASOURCE_USERNAME=xnat
+    entrypoint: ["/usr/local/bin/restore_db.sh"] # Execute the mounted script
+    profiles: ["restore"] # This service will only run when the 'restore' profile is active
+    restart: "no" # This service should not restart after it completes
 
   xnat-nginx:
     build: ./nginx
     ports:
       - "80:80"
+      - "443:443"
     expose:
       - "80"
     links:
       - xnat-web
-
-  # prometheus:
-  #   image: prom/prometheus
-  #   volumes:
-  #     - ./prometheus/prometheus.yaml:/etc/prometheus/prometheus.yaml
-  #   command:
-  #     - '-config.file=/etc/prometheus/prometheus.yaml'
-  #   ports:
-  #     - '9090:9090'
-  #   links:
-  #     - cadvisor
-  #
-  # cadvisor:
-  #   image: google/cadvisor
-  #   volumes:
-  #     - /:/rootfs:ro
-  #     - /var/run:/var/run:rw
-  #     - /sys:/sys:ro
-  #     - /var/lib/docker/:/var/lib/docker:ro
-  #   ports:
-  #     - "8082:8080"
-  #   expose:
-  #     - 8082
+    volumes:
+      - ./certs:/etc/nginx/certs:ro
+      - ./nginx/conf.d:/etx/nginx/conf.d:ro

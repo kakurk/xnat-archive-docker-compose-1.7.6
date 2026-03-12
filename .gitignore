@@ -4,3 +4,8 @@
 postgres-data*
 xnat-data*
 xnat/plugins
+certs/*
+images/*
+logs/*
+postgres-backup/*
+*.bak

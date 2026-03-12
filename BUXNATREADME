@@ -1,0 +1,182 @@
+Below is the workflow for setting up the xnat.bu.edu XNAT onto xnat-archive.bu.edu.
+
+## connecting to xnat.bu.edu
+
+to access xnat.bu.edu, you need to do the following:
+
+```
+# this is the ssh command to "jump"
+# in other words, you first ssh to scc1.bu.edu and then from scc1.bu.edu to xnat.bu.edu
+# xnat.bu.edu is only ssh-accessible from the scc
+ssh -J scc1.bu.edu xnat.bu.edu
+```
+
+## xnat.bu.edu software stack
+
+We need to replicate the software stack as closely as possible on xnat-archive.bu.edu.
+
+xnat.bu.edu is currently running:
+
+Apache Tomcat 7.0.76:
+
+```
+[kkurkela@xnat ~]$ unzip -p /usr/share/tomcat/lib/catalina.jar META-INF/MANIFEST.MF 2>/dev/null
+Manifest-Version: 1.0
+Ant-Version: Apache Ant 1.9.4
+Created-By: 1.7.0_261-mockbuild_2020_04_29_09_20-b00 (Oracle Corporati
+ on)
+Specification-Title: Apache Tomcat
+Specification-Version: 7.0
+Specification-Vendor: Apache Software Foundation
+Implementation-Title: Apache Tomcat
+Implementation-Version: 7.0.76
+Implementation-Vendor: Apache Software Foundation
+X-Compile-Source-JDK: 1.6
+X-Compile-Target-JDK: 1.6
+```
+
+Postgres 9.5.14
+
+```
+[kkurkela@xnat ~]$ psql --version
+psql (PostgreSQL) 9.5.14
+```
+
+Nginx 1.20.1
+
+```
+[kkurkela@xnat ~]$ nginx -v       
+nginx version: nginx/1.20.1
+```
+
+XNAT 1.7.6
+
+```
+# printed at the bottom of the xnat.bu.edu web interface page
+```
+
+## the docker-compose software stack
+
+the latest xnat versions recommend setting up XNAT within a docker compose setup.
+
+docker compose is a set of interacting, siloed docker containers that runs different components of xnat.
+
+the xnat-docker-compose setup uses three docker containers:
+
+1. xnat-web -- the container that runs the tomcat server
+2. xnat-db -- the container that has the postgres sql database
+3. xnat-nginx -- the container that runs nginx, a web front end
+
+## installing the docker compose setup onto xnat-archive.bu.edu
+
+Step 0: install git
+
+xnat-archive.bu.edu did not have git installed. I installed it here using the sudo privlidges afforded to me.
+
+```
+[kkurkela@xnat-archive ~]$ sudo dnf install -y git
+```
+
+Step 1: clone the github repository
+
+```
+# it is important that we use a tag for XNAT version 1.7.6
+[kkurkela@xnat-archive ~]$ git clone https://github.com/NrgXnat/xnat-docker-compose.git xnat-docker-compose-1.7.6
+[kkurkela@xnat-archive ~]$ git checkout tags/1.7.6
+```
+
+Step 2: set up nginx
+
+We need to set up nginx so that it will accept secure https requests.
+
+To accomplish this, we need to:
+
+Step 2a: create an SSL key
+
+```
+[kkurkela@xnat-archive ~]$ openssl req -new -key xnat-archive.bu.edu.key -out xnat-archive.bu.edu.csr
+```
+
+Step 2b: request and SSL certificate from BU IT
+
+```
+# go to this URL and fill in the required fields:
+# https://www.bu.edu/tech/services/security/iam/digital-certificates/
+```
+
+Step 2c: edit the default nginx configurations
+
+```
+# make the following edits
+```
+
+Step 2d: mount the certificates into the nginx container
+
+```
+[kkurkela@xnat-archive ~]$ mkdir certs
+[kkurkela@xnat-archive ~]$ mv xnat-archive.bu.edu.key certs/privkey.pem
+[kkurkela@xnat-archive ~]$ mv xnat-archive_bu_edu.cer certs/fullchain.pem
+```
+
+```
+[kkurkela@xnat-archive ~]$ git diff docker-compose.yml
+   xnat-nginx:
+     build: ./nginx
+     ports:
+       - "80:80"
++      - "443:443"
+     expose:
+       - "80"
+     links:
+       - xnat-web
++    volumes:
++      - ./certs:/etc/nginx/certs:ro
++      - ./nginx/conf.d:/etx/nginx/conf.d:ro
+```
+
+Step 3:
+
+```
+# remove the current postgres database
+sudo rm -rf postgres-data/
+
+# rebuild the postgres database container
+sudo docker compose up -d --build xnat-db
+
+# start a bash shell within the container
+sudo docker compose --profile restore run --rm --entrypoint /bin/sh xnat-db-restore
+```
+
+Step needed to restore the database.
+
+```
+# drop the default database
+dropdb -h xnat-db -p 5432 -U postgres xnat
+
+# recreate the database. Make the "xnat" user the owner
+createdb -h xnat-db -p 5432 -U postgres --owner=xnat xnat
+
+# make the user "xnat" a postgres "superuser"
+psql -h xnat-db -p 5432 -U postgres -c "ALTER ROLE xnat WITH SUPERUSER;"
+
+# restore the database
+pg_restore -h xnat-db -p 5432 --role xnat --dbname xnat -U postgres /backups/xnat_snapshot_2026-01-20.dump
+
+# update the siteUrl
+psql -h xnat-db -p 5432 -U xnat -d xnat -c "UPDATE xhbm_preference SET value='https://xnat-archive.bu.edu' WHERE name='siteUrl'"
+```
+
+Step 4:
+
+Create a backup of the database over on xnat.bu.edu
+
+```
+# the password for the postgres database
+export PGPASSWORD='ec74ducker'
+
+# create backup
+pg_dump --no-owner --no-privileges -h xnat-db.bu.edu -p 5432 -U xnat -d xnat -Fc -f xnat_snapshot_YYYY-MM-DD.dump
+
+# copy to the scc and then from the scc to xnat-archive.bu.edu
+scp xnat_snapshot.dump scc1.bu.edu:~/
+```
